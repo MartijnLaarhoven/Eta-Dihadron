@@ -93,8 +93,8 @@ Bool_t TemplateFitter::Fit(Int_t nRefits) { //3. preform the fit (nRefits=0)
   RooArgList lVarList;
   for(Int_t i=0;i<l_nDim;i++) lVarList.add(*((RooRealVar*)fVarList->At(i)));
   RooDataHist dsig("dsig", "dsig", lVarList, Import(*dataH,kFALSE));
-  //Perform fit with improved minimizer strategy
-  f_FitFunc->chi2FitTo(dsig, RooFit::PrintLevel(-1), RooFit::SumW2Error(kFALSE), RooFit::Warnings(kFALSE), RooFit::Strategy(2), RooFit::Optimize(2));//signal is divided by bin width at this point
+  //Perform fit
+  f_FitFunc->chi2FitTo(dsig, RooFit::PrintLevel(-1), RooFit::SumW2Error(kTRUE), RooFit::Warnings(kFALSE));//signal is divided by bin width at this point
 
 
   // Check chi2

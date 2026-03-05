@@ -1004,6 +1004,27 @@ VnUnit* fitSample(Bool_t isNch, TFile* templatefile, InputUnit templ, TFile* dat
         return 0;
     }
     RooTempFitter(lm, hm, fParamVal, fParamErr, kFALSE); //FT magic happens here
+    // Retry once with slightly inflated errors for marginally unstable samples
+    if (fParamVal.size() < 7 || !std::isfinite(fParamVal[6]) || fParamVal[6] <= 0.0 ||
+        !std::isfinite(fParamVal[0]) || !std::isfinite(fParamVal[1]) || !std::isfinite(fParamVal[2])) {
+        TH1D* hmRetry = (TH1D*)hm->Clone(Form("%s_retry", hm->GetName()));
+        for (int ib = 1; ib <= hmRetry->GetNbinsX(); ++ib) {
+            double val = hmRetry->GetBinContent(ib);
+            double err = hmRetry->GetBinError(ib);
+            if (!std::isfinite(err) || err <= 0.0) err = (fabs(val) > 0.0) ? sqrt(fabs(val)) : 1.0;
+            err = std::max(err * 1.5, 1e-6);
+            hmRetry->SetBinError(ib, err);
+        }
+        RooTempFitter(lm, hmRetry, fParamVal, fParamErr, kFALSE);
+        delete hmRetry;
+    }
+    // Reject failed/invalid fits so they do not enter bootstrap averages as zeros
+    if (fParamVal.size() < 7 || !std::isfinite(fParamVal[6]) || fParamVal[6] <= 0.0 ||
+        !std::isfinite(fParamVal[0]) || !std::isfinite(fParamVal[1]) || !std::isfinite(fParamVal[2])) {
+        std::cerr << "Invalid fit result for sample " << sample << " (chi2/ndf="
+                  << (fParamVal.size() >= 7 ? fParamVal[6] : -999.) << ")" << std::endl;
+        return nullptr;
+    }
     if (sample == -1) { //if -1 we load all of the samples, and only then will .pdf be created
         PlotFitting(lm, hm, isNch, data.fileNameSuffix, data.minRange, data.maxRange, fParamVal, fParamErr, etaMin, etaMax, ft0EtaMin, ft0EtaMax);
     }
@@ -1017,20 +1038,45 @@ void RooTempFitter(TH1 *lm, TH1 *hm, std::vector<Double_t>& fParamVal, std::vect
     fParamErr.clear();
     fParamVal.resize(7);
     fParamErr.resize(7);
+    for (size_t i = 0; i < 7; ++i) {
+        fParamVal[i] = -999.0;
+        fParamErr[i] = 10.0;
+    }
     if (!lm ||!hm) { //lm is template hm is data
         std::cerr << "Null pointer to histogram" << std::endl;
         return;
     }
-    
-    // Add systematic uncertainty to data histogram errors
-    // This inflates the error bars to account for model uncertainties
-    const double systematic_fraction = kChi2SystematicFraction; // same chi2 systematic as findChi2ndf
-    for (int i = 1; i <= hm->GetNbinsX(); i++) {
-        double content = hm->GetBinContent(i);
-        double stat_error = hm->GetBinError(i);
-        double syst_error = systematic_fraction * TMath::Abs(content);
-        double total_error = TMath::Sqrt(stat_error * stat_error + syst_error * syst_error);
-        hm->SetBinError(i, total_error);
+    // Option: inflate or regularize per-bin errors at runtime to stabilize fits.
+    // Controlled via environment variables (no code edits needed):
+    // LR_ERROR_SCALE  - multiplicative factor applied to all bin errors (default 1.0)
+    // LR_SYS_FRAC     - fractional systematic added in quadrature (e.g. 0.01 = 1% of bin content)
+    // LR_ERROR_FLOOR  - minimum absolute error allowed per bin (default 1e-6)
+    {
+        const char* es = getenv("LR_ERROR_SCALE");
+        const char* sf = getenv("LR_SYS_FRAC");
+        const char* ef = getenv("LR_ERROR_FLOOR");
+        double envScale = es ? atof(es) : 1.0;
+        double sysFrac = sf ? atof(sf) : 0.0;
+        double errFloor = ef ? atof(ef) : 1e-6;
+        if (!TMath::Finite(envScale) || envScale <= 0) envScale = 1.0;
+        if (!TMath::Finite(sysFrac) || sysFrac < 0) sysFrac = 0.0;
+        if (!TMath::Finite(errFloor) || errFloor < 0) errFloor = 1e-6;
+        if (envScale != 1.0 || sysFrac != 0.0 || errFloor != 1e-6) {
+            std::cout << "[FitDiag] Applying runtime error regularization: scale=" << envScale << " sysFrac=" << sysFrac << " floor=" << errFloor << std::endl;
+        }
+        int nb = hm->GetNbinsX();
+        for (int ib = 1; ib <= nb; ++ib) {
+            double err = hm->GetBinError(ib);
+            double val = hm->GetBinContent(ib);
+            if (!TMath::Finite(err) || err <= 0) err = (fabs(val) > 0) ? sqrt(fabs(val)) : 1.0;
+            if (sysFrac > 0.0) {
+                double sys = fabs(val) * sysFrac;
+                err = sqrt(err*err + sys*sys);
+            }
+            err *= envScale;
+            if (!TMath::Finite(err) || err < errFloor) err = errFloor;
+            hm->SetBinError(ib, err);
+        }
     }
     
     //Initialize fitter with given projections
@@ -1487,13 +1533,12 @@ double findChi2ndf(TH1 *lm, TH1 *hm, double& F_val, double& G_val, double& v21_v
     double chi2 = 0.0;
     int nBins = hm->GetNbinsX();
     int nParams = 5; // F,G,v2,v3,v4
-    int ndf = nBins - nParams;
-    if (ndf <= 0) ndf = 1;
+    int usedBins = 0;
 
     for (int i = 1; i <= nBins; i++) {
         double data = hm->GetBinContent(i);
         double error = hm->GetBinError(i);
-        if (error <= 0) continue;
+        if (!std::isfinite(error) || error <= 0) continue;
 
         double x = hm->GetBinCenter(i);
         double template_val = lm->GetBinContent(i);
@@ -1502,12 +1547,15 @@ double findChi2ndf(TH1 *lm, TH1 *hm, double& F_val, double& G_val, double& v21_v
                               + 2.0 * v41_val * TMath::Cos(4.0 * x);
         double fit = F_val * template_val + G_val * harmonic;
 
-        double systematic_error = kChi2SystematicFraction * TMath::Abs(data);
-        double error_total = TMath::Sqrt(error * error + systematic_error * systematic_error);
         double residual = data - fit;
-        chi2 += (residual * residual) / (error_total * error_total);
+        chi2 += (residual * residual) / (error * error);
+        usedBins++;
     }
 
+    int ndf = usedBins - nParams;
+    if (usedBins <= nParams || ndf <= 0) {
+        return -999.0;
+    }
     return chi2 / ndf;
 }
 

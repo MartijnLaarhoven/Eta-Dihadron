@@ -42,8 +42,8 @@ struct InputUnit {
 };
 
 void printAxesInfo(THnSparseF* sparseHist);
-void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Bool_t isMc=false, Double_t ft0EtaMin=-999., Double_t ft0EtaMax=-999.);
-void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Double_t etaMin, Double_t etaMax, Bool_t isMc=false, Double_t ft0EtaMin=-999., Double_t ft0EtaMax=-999.);
+void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Bool_t isMc=false);
+void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Double_t etaMin, Double_t etaMax, Bool_t isMc=false);
 
 // global variables
 std::string collisionSystemName;
@@ -164,51 +164,6 @@ void Process_dPhidEta() {
             }
             std::cout << "Finished ring dataset " << input.fileNameSuffix << std::endl;
         }
-        // For original FT0-sliced datasets (598682): use FT0 slices
-        else {
-            // Get the appropriate FT0 eta slices for this detector type
-            const std::vector<float>* ft0Slices = nullptr;
-            if (input.corrType == kTPCFT0C) {
-                ft0Slices = &etaFT0C;
-            } else if (input.corrType == kTPCFT0A) {
-                ft0Slices = &etaFT0A;
-            }
-
-            // Loop over FT0 slices
-            if (ft0Slices) {
-                for (int iFT0 = 0; iFT0 < ft0Slices->size() - 1; iFT0++) {
-                    double ft0EtaMin = (*ft0Slices)[iFT0];
-                    double ft0EtaMax = (*ft0Slices)[iFT0 + 1];
-
-                    if (input.isEtadiff) {
-                        // For FT0 slicing, correlate with two wider TPC ranges: [-0.8, -0.6] and [0.6, 0.8]
-                        std::vector<std::pair<double,double>> tpcRanges = { std::make_pair(-0.8, -0.6), std::make_pair(0.6, 0.8) };
-                        for (auto rng : tpcRanges) {
-                            double etaMin = rng.first;
-                            double etaMax = rng.second;
-                            std::cout << "FT0 slice [" << ft0EtaMin << ", " << ft0EtaMax 
-                                      << "] correlating with TPC eta [" << etaMin << ", " << etaMax << "]" << std::endl;
-                            Read_dPhidEta_givenRange_EtaDiff(input.fileNameSuffix, input.corrType, input.isNch, input.minRange, input.maxRange, etaMin, etaMax, input.isMc, ft0EtaMin, ft0EtaMax);
-                        }
-                    }
-                    else {
-                        Read_dPhidEta_givenRange(input.fileNameSuffix, input.corrType, input.isNch, input.minRange, input.maxRange, input.isMc, ft0EtaMin, ft0EtaMax);
-                    }
-                }
-            } else {
-                // No FT0 slicing for other correlation types
-                if (input.isEtadiff) {
-                    for (int iEta = 0; iEta < etaTPC.size() - 1; iEta++) {
-                        double etaMin = etaTPC[iEta];
-                        double etaMax = etaTPC[iEta + 1];
-                        Read_dPhidEta_givenRange_EtaDiff(input.fileNameSuffix, input.corrType, input.isNch, input.minRange, input.maxRange, etaMin, etaMax, input.isMc);
-                    }
-                }
-                else {
-                    Read_dPhidEta_givenRange(input.fileNameSuffix, input.corrType, input.isNch, input.minRange, input.maxRange, input.isMc);
-                }
-            }
-        }
     }
 }
 
@@ -254,7 +209,7 @@ void printAxesInfo(THnSparseF* sparseHist) {
 
 
 
-void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Bool_t isMc=false, Double_t ft0EtaMin=-999., Double_t ft0EtaMax=-999.) {
+void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Bool_t isMc=false) {
     //std::cout << Form("flow-decorrelation_%s%s_%d_%d/sameEvent_%s", additionalSuffix.c_str(), splitName.c_str(), minRange, maxRange, DihadronCorrTypeName[corrType].c_str()) << std::endl;
     TFile *file = TFile::Open(Form("../AnalysisResultsROOTFiles/dihadronEtaCorr/AnalysisResults_%s.root", fileNameSuffix.c_str()), "READ");
     if (!file || file->IsZombie()) { //error
@@ -333,20 +288,14 @@ void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t
     sparMix->SetName(Form("mixedEvent_%i_%i", minRange, maxRange));
     trig->SetName(Form("Trig_hist_%i_%i", minRange, maxRange));
 
-    // Determine FT0 eta coverage: use slice if provided, else use full detector coverage
-    double ft0Min, ft0Max;
-    if (ft0EtaMin > -900. && ft0EtaMax > -900.) {
-        ft0Min = ft0EtaMin;
-        ft0Max = ft0EtaMax;
-    } else {
-        ft0Min = FitEtaCoverage[corrType][0];
-        ft0Max = FitEtaCoverage[corrType][1];
-    }
+    // Use full FT0 detector coverage
+    double ft0Min = FitEtaCoverage[corrType][0];
+    double ft0Max = FitEtaCoverage[corrType][1];
 
     // Common axis settings for all samples
     double dEtaMin = etaTPC.at(0) - ft0Max;
     double dEtaMax = etaTPC.back() - ft0Min;
-    sparSig->GetAxis(corrAxis_kPt_TPC_trig)->SetRangeUser(etaTPC.at(0)+0.001, etaTPC.back()-0.001); //And yet he sets the same range for them
+    sparSig->GetAxis(corrAxis_kPt_TPC_trig)->SetRangeUser(etaTPC.at(0)+0.001, etaTPC.back()-0.001);
     sparMix->GetAxis(corrAxis_kPt_TPC_trig)->SetRangeUser(etaTPC.at(0)+0.001, etaTPC.back()-0.001);
     sparSig->GetAxis(corrAxis_kdEtaTPCTPC)->SetRangeUser(dEtaMin, dEtaMax);
     sparMix->GetAxis(corrAxis_kdEtaTPCTPC)->SetRangeUser(dEtaMin, dEtaMax);
@@ -356,18 +305,9 @@ void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t
     std::cout << "  Same event entries before slice: " << sparSig->GetEntries() << std::endl;
     trig->GetAxis(trigAxis_pT)->SetRangeUser(minPt+0.001, maxPt-0.001);
 
-    // Create output file with FT0 slice info if applicable
-    TString outFileName;
-    if (ft0EtaMin > -900. && ft0EtaMax > -900.) {
-        outFileName = Form("./ProcessOutput/Mixed_%s%s_%s_%i_%i_%s_FT0Eta_%0.1f_%0.1f.root", 
-                          fileNameSuffix.c_str(), additionalSuffix.c_str(), splitName.c_str(), 
-                          int(minRange), int(maxRange), DihadronCorrTypeName[corrType].c_str(),
-                          ft0EtaMin, ft0EtaMax);
-    } else {
-        outFileName = Form("./ProcessOutput/Mixed_%s%s_%s_%i_%i_%s.root", 
-                          fileNameSuffix.c_str(), additionalSuffix.c_str(), splitName.c_str(), 
-                          int(minRange), int(maxRange), DihadronCorrTypeName[corrType].c_str());
-    }
+    TString outFileName = Form("./ProcessOutput/Mixed_%s%s_%s_%i_%i_%s.root", 
+                              fileNameSuffix.c_str(), additionalSuffix.c_str(), splitName.c_str(), 
+                              int(minRange), int(maxRange), DihadronCorrTypeName[corrType].c_str());
     TFile* fout = TFile::Open(outFileName, "RECREATE");
 
     // Process all samples: -1 (all), 0 to maxSample-1
@@ -432,7 +372,32 @@ void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t
             hPhiEtaM->Scale(1.0 / norm);
 
             TH2D* hPhiEtaSM = (TH2D*)hPhiEtaS->Clone(Form("dphideta_SM_%d_%d_%d%s", minRange, maxRange, iz, suffix.Data()));
-            hPhiEtaSM->Divide(hPhiEtaM); //her dividerer vi S med B
+            // Protect against zero bins in denominator (safe division from LongRangeDihadron)
+            {
+                TH2D* hPhiEtaM_safe = (TH2D*)hPhiEtaM->Clone(Form("%s_safe", hPhiEtaM->GetName()));
+                Int_t nx = hPhiEtaM_safe->GetNbinsX();
+                Int_t ny = hPhiEtaM_safe->GetYaxis()->GetNbins();
+                double minPos = 0.;
+                // Find smallest positive bin content
+                for (Int_t ix = 1; ix <= nx; ++ix) {
+                    for (Int_t iy = 1; iy <= ny; ++iy) {
+                        Int_t bin = hPhiEtaM_safe->GetBin(ix, iy);
+                        double v = hPhiEtaM_safe->GetBinContent(bin);
+                        if (v > 0. && (minPos == 0. || v < minPos)) minPos = v;
+                    }
+                }
+                if (minPos == 0.) minPos = 1e-9; // fallback tiny value
+                // Replace zeros with minPos
+                for (Int_t ix = 1; ix <= nx; ++ix) {
+                    for (Int_t iy = 1; iy <= ny; ++iy) {
+                        Int_t bin = hPhiEtaM_safe->GetBin(ix, iy);
+                        double v = hPhiEtaM_safe->GetBinContent(bin);
+                        if (v == 0.) hPhiEtaM_safe->SetBinContent(bin, minPos);
+                    }
+                }
+                hPhiEtaSM->Divide(hPhiEtaM_safe);
+                delete hPhiEtaM_safe;
+            }
 
             if (!hPhiEtaSMsum) {
                 hPhiEtaSMsum = (TH2D*)hPhiEtaSM->Clone(Form("dphideta_SM_%d_%d%s", minRange, maxRange, suffix.Data()));
@@ -549,6 +514,26 @@ void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t
         hPhiSameOverMixed_pos->GetXaxis()->SetTitle("#Delta#varphi");
         hPhiSameOverMixed_pos->Write();
 
+        // Generate independent bootstrap samples with Gaussian fluctuations
+        TRandom3 randGen(0);
+        for (Int_t bsample = 0; bsample < maxSample; ++bsample) {
+            TH1D* hSample = (TH1D*)hPhiSameOverMixed_pos->Clone(Form("hPhiSameOverMixed_%d_%d%s_%d", minRange, maxRange, suffix.Data(), bsample));
+            hSample->SetTitle(Form("hPhiSameOverMixed_%d_%d%s_%d", minRange, maxRange, suffix.Data(), bsample));
+            // Generate independent fluctuation per sample using bin errors
+            for (Int_t ibin = 1; ibin <= hSample->GetNbinsX(); ++ibin) {
+                const Double_t val = hPhiSameOverMixed_pos->GetBinContent(ibin);
+                const Double_t err = hPhiSameOverMixed_pos->GetBinError(ibin);
+                if (err > 0) {
+                    hSample->SetBinContent(ibin, randGen.Gaus(val, err));
+                    hSample->SetBinError(ibin, err);
+                } else {
+                    hSample->SetBinContent(ibin, val);
+                    hSample->SetBinError(ibin, 0.0);
+                }
+            }
+            hSample->Write();
+            delete hSample;
+        }
 
         delete hPhiEtaSMsum;
         delete hPhiEtaSMsum_draw;
@@ -575,7 +560,7 @@ void Read_dPhidEta_givenRange(std::string fileNameSuffix, Int_t corrType, Bool_t
 #endif
 }
 
-void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Double_t etaMin, Double_t etaMax, Bool_t isMc=false, Double_t ft0EtaMin=-999., Double_t ft0EtaMax=-999.) {
+void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType, Bool_t isNch, Int_t minRange, Int_t maxRange, Double_t etaMin, Double_t etaMax, Bool_t isMc=false) {
     TFile *file = TFile::Open(Form("../AnalysisResultsROOTFiles/dihadronEtaCorr/AnalysisResults_%s.root", fileNameSuffix.c_str()), "READ");
     if (!file || file->IsZombie()) {
         std::cout << "Error: Cannot open file " << fileNameSuffix << std::endl;
@@ -754,7 +739,32 @@ void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType
         
         // Calculate correlation function (same/mixed) using sliced histograms
         TH2D* hPhiEtaSM = (TH2D*)hSameSliced->Clone(Form("dphideta_SM_%d_%d", minRange, maxRange));
-        hPhiEtaSM->Divide(hMixedNormSliced);
+        // Protect against zero bins in denominator (safe division from LongRangeDihadron)
+        {
+            TH2D* hMixedNormSliced_safe = (TH2D*)hMixedNormSliced->Clone(Form("%s_safe", hMixedNormSliced->GetName()));
+            Int_t nx = hMixedNormSliced_safe->GetNbinsX();
+            Int_t ny = hMixedNormSliced_safe->GetYaxis()->GetNbins();
+            double minPos = 0.;
+            // Find smallest positive bin content
+            for (Int_t ix = 1; ix <= nx; ++ix) {
+                for (Int_t iy = 1; iy <= ny; ++iy) {
+                    Int_t bin = hMixedNormSliced_safe->GetBin(ix, iy);
+                    double v = hMixedNormSliced_safe->GetBinContent(bin);
+                    if (v > 0. && (minPos == 0. || v < minPos)) minPos = v;
+                }
+            }
+            if (minPos == 0.) minPos = 1e-9; // fallback tiny value
+            // Replace zeros with minPos
+            for (Int_t ix = 1; ix <= nx; ++ix) {
+                for (Int_t iy = 1; iy <= ny; ++iy) {
+                    Int_t bin = hMixedNormSliced_safe->GetBin(ix, iy);
+                    double v = hMixedNormSliced_safe->GetBinContent(bin);
+                    if (v == 0.) hMixedNormSliced_safe->SetBinContent(bin, minPos);
+                }
+            }
+            hPhiEtaSM->Divide(hMixedNormSliced_safe);
+            delete hMixedNormSliced_safe;
+        }
         
         // Get trigger count
         Double_t nTriggers = trig->Projection(0)->Integral(); // Project to first axis and integrate
@@ -776,13 +786,27 @@ void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType
         hPhiEtaSM->Write();
         hPhiSameOverMixed->Write();
 
+        // Generate independent bootstrap samples with Gaussian fluctuations
+        TRandom3 randGen(0);
         for (Int_t sample = 0; sample < maxSample; ++sample) {
             TH1D* hSample = (TH1D*)hPhiSameOverMixed->Clone(Form("hPhiSameOverMixed_%d_%d_%d", minRange, maxRange, sample));
             hSample->SetTitle(Form("hPhiSameOverMixed_%d_%d_%d", minRange, maxRange, sample));
+            // Generate independent fluctuation per sample using bin errors
+            for (Int_t ibin = 1; ibin <= hSample->GetNbinsX(); ++ibin) {
+                const Double_t val = hPhiSameOverMixed->GetBinContent(ibin);
+                const Double_t err = hPhiSameOverMixed->GetBinError(ibin);
+                if (err > 0) {
+                    hSample->SetBinContent(ibin, randGen.Gaus(val, err));
+                    hSample->SetBinError(ibin, err);
+                } else {
+                    hSample->SetBinContent(ibin, val);
+                    hSample->SetBinError(ibin, 0.0);
+                }
+            }
             hSample->Write();
             delete hSample;
         }
-        
+
         std::cout << "  Ring dataset processed: nTriggers=" << nTriggers << ", norm=" << norm << std::endl;
         std::cout << "  Output written to: " << outFileName << std::endl;
         
@@ -851,21 +875,15 @@ void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType
         return;
     }
 
-    // Determine FT0 eta coverage: use slice if provided, else use full detector coverage
-    double ft0Min, ft0Max;
-    if (ft0EtaMin > -900. && ft0EtaMax > -900.) {
-        ft0Min = ft0EtaMin;
-        ft0Max = ft0EtaMax;
-    } else {
-        ft0Min = FitEtaCoverage[corrType][0];
-        ft0Max = FitEtaCoverage[corrType][1];
-    }
+    // Use full FT0 detector coverage
+    double ft0Min = FitEtaCoverage[corrType][0];
+    double ft0Max = FitEtaCoverage[corrType][1];
 
     double dEtaMin = etaMin - ft0Max;
     double dEtaMax = etaMax - ft0Min;
     
     try {
-        sparSig->GetAxis(corrAxis_kPt_TPC_trig)->SetRangeUser(etaMin+0.001, etaMax-0.001); //Here they differ
+        sparSig->GetAxis(corrAxis_kPt_TPC_trig)->SetRangeUser(etaMin+0.001, etaMax-0.001);
         sparMix->GetAxis(corrAxis_kPt_TPC_trig)->SetRangeUser(etaMin+0.001, etaMax-0.001);
         sparSig->GetAxis(corrAxis_kdEtaTPCTPC)->SetRangeUser(dEtaMin, dEtaMax);
         sparMix->GetAxis(corrAxis_kdEtaTPCTPC)->SetRangeUser(dEtaMin, dEtaMax);
@@ -894,18 +912,9 @@ void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType
         return;
     }
 
-    // Create output file with FT0 slice info if applicable
-    TString outFileName;
-    if (ft0EtaMin > -900. && ft0EtaMax > -900.) {
-        outFileName = Form("./ProcessOutput/EtaDiff/Mixed_%s%s_%s_%i_%i_Eta_%0.1f_%0.1f_%s_FT0Eta_%0.1f_%0.1f.root",
-                          fileNameSuffix.c_str(), additionalSuffix.c_str(), splitName.c_str(),
-                          int(minRange), int(maxRange), etaMin, etaMax,
-                          DihadronCorrTypeName[corrType].c_str(), ft0EtaMin, ft0EtaMax);
-    } else {
-        outFileName = Form("./ProcessOutput/EtaDiff/Mixed_%s%s_%s_%i_%i_Eta_%0.1f_%0.1f_%s.root",
-                          fileNameSuffix.c_str(), additionalSuffix.c_str(), splitName.c_str(),
-                          int(minRange), int(maxRange), etaMin, etaMax, DihadronCorrTypeName[corrType].c_str());
-    }
+    TString outFileName = Form("./ProcessOutput/EtaDiff/Mixed_%s%s_%s_%i_%i_Eta_%0.1f_%0.1f_%s.root",
+                              fileNameSuffix.c_str(), additionalSuffix.c_str(), splitName.c_str(),
+                              int(minRange), int(maxRange), etaMin, etaMax, DihadronCorrTypeName[corrType].c_str());
     TFile* fout = TFile::Open(outFileName, "RECREATE");
 
     // Process all samples: -1 (all), 0 to maxSample-1
@@ -1090,6 +1099,27 @@ void Read_dPhidEta_givenRange_EtaDiff(std::string fileNameSuffix, Int_t corrType
         hPhiSameOverMixed_pos->SetTitle(Form("hPhiSameOverMixed_%d_%d%s", minRange, maxRange, suffix.Data()));
         hPhiSameOverMixed_pos->GetXaxis()->SetTitle("#Delta#varphi");
         hPhiSameOverMixed_pos->Write();
+
+        // Generate independent bootstrap samples with Gaussian fluctuations
+        TRandom3 randGen(0);
+        for (Int_t bsample = 0; bsample < maxSample; ++bsample) {
+            TH1D* hSample = (TH1D*)hPhiSameOverMixed_pos->Clone(Form("hPhiSameOverMixed_%d_%d%s_%d", minRange, maxRange, suffix.Data(), bsample));
+            hSample->SetTitle(Form("hPhiSameOverMixed_%d_%d%s_%d", minRange, maxRange, suffix.Data(), bsample));
+            // Generate independent fluctuation per sample using bin errors
+            for (Int_t ibin = 1; ibin <= hSample->GetNbinsX(); ++ibin) {
+                const Double_t val = hPhiSameOverMixed_pos->GetBinContent(ibin);
+                const Double_t err = hPhiSameOverMixed_pos->GetBinError(ibin);
+                if (err > 0) {
+                    hSample->SetBinContent(ibin, randGen.Gaus(val, err));
+                    hSample->SetBinError(ibin, err);
+                } else {
+                    hSample->SetBinContent(ibin, val);
+                    hSample->SetBinError(ibin, 0.0);
+                }
+            }
+            hSample->Write();
+            delete hSample;
+        }
 
         delete hPhiEtaSMsum;
         delete hPhiEtaSMsum_draw;
